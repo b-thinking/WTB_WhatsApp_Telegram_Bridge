@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from neonize.client import Message as WhatsAppMessage
+from neonize.client import NewClient
 
 from src import wtb
+
+_UNUSED_CLIENT = cast(NewClient, None)
+
+
+def as_whatsapp_client(client: Any) -> NewClient:
+    """Type a lightweight test double as the Neonize client it represents."""
+    return cast(NewClient, client)
 
 
 def message_rows(database: Any) -> list[Any]:
@@ -22,7 +30,9 @@ def test_whatsapp_get_message_field_checks_protobuf_presence() -> None:
     assert wtb.whatsapp_get_message_field(message, "videoMessage") is None
 
     message.videoMessage.caption = "video caption"
-    assert wtb.whatsapp_get_message_field(message, "videoMessage") is message.videoMessage
+    assert (
+        wtb.whatsapp_get_message_field(message, "videoMessage") is message.videoMessage
+    )
 
 
 def test_whatsapp_format_jid_omits_an_empty_protobuf_jid() -> None:
@@ -54,7 +64,7 @@ def test_forwards_message_with_pushname_and_original_id(
         pushname="Alice & Bob", text="Hello <there>", message_id="wa-123"
     )
 
-    wtb.on_whatsapp_message(None, event)
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
 
     assert len(telegram_calls) == 1
     method, payload = telegram_calls[0]
@@ -67,6 +77,104 @@ def test_forwards_message_with_pushname_and_original_id(
     row = message_rows(app_database)[0]
     assert row["status"] == "SENT"
     assert row["telegram_message_id"] == 701
+
+
+@pytest.mark.parametrize(
+    "template_branch", ["hydratedFourRowTemplate", "hydratedTemplate"]
+)
+def test_forwards_hydrated_template_text(
+    app_database: Any,
+    registered_chat: int,
+    telegram_calls: list[Any],
+    whatsapp_event_factory: Any,
+    template_branch: str,
+) -> None:
+    event = whatsapp_event_factory(text="", message_id=f"template-{template_branch}")
+    event.Info.Type = "text"
+    event.Message = WhatsAppMessage()
+    template = getattr(event.Message.templateMessage, template_branch)
+    template.hydratedTitleText = "Notice"
+    template.hydratedContentText = "Plain template text"
+    template.hydratedFooterText = "Footer"
+
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
+
+    assert len(telegram_calls) == 1
+    method, payload = telegram_calls[0]
+    assert method == "sendMessage"
+    assert payload["chat_id"] == registered_chat
+    assert "Notice\nPlain template text\nFooter" in payload["text"]
+    assert "WhatsApp message ID: template-" in payload["text"]
+    row = message_rows(app_database)[0]
+    assert row["status"] == "SENT"
+    assert row["telegram_message_id"] == 701
+
+
+def test_forwards_legacy_template_rendered_text(
+    app_database: Any,
+    registered_chat: int,
+    telegram_calls: list[Any],
+    whatsapp_event_factory: Any,
+) -> None:
+    event = whatsapp_event_factory(text="", message_id="legacy-template")
+    event.Info.Type = "text"
+    event.Message = WhatsAppMessage()
+    event.Message.templateMessage.fourRowTemplate.content.fallbackLg = (
+        "Rendered legacy template"
+    )
+
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
+
+    assert len(telegram_calls) == 1
+    assert "Rendered legacy template" in telegram_calls[0][1]["text"]
+
+
+def test_forwards_hydrated_template_download_button_url(
+    app_database: Any,
+    registered_chat: int,
+    telegram_calls: list[Any],
+    whatsapp_event_factory: Any,
+) -> None:
+    event = whatsapp_event_factory(text="", message_id="template-with-url")
+    event.Info.Type = "text"
+    event.Message = WhatsAppMessage()
+    template = event.Message.templateMessage.hydratedTemplate
+    template.hydratedContentText = "Your document is ready."
+    button = template.hydratedButtons.add().urlButton
+    button.displayText = "Download document"
+    button.URL = "https://example.test/download?file=sample&token=private"
+
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
+
+    assert len(telegram_calls) == 1
+    payload = telegram_calls[0][1]
+    assert "Your document is ready." in payload["text"]
+    assert "Download document:" in payload["text"]
+    assert (
+        "https://example.test/download?file=sample&amp;token=private" in payload["text"]
+    )
+    assert payload["parse_mode"] == "HTML"
+    assert message_rows(app_database)[0]["status"] == "SENT"
+
+
+def test_ignores_template_without_identifiable_text(
+    app_database: Any,
+    telegram_calls: list[Any],
+    whatsapp_event_factory: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    event = whatsapp_event_factory(text="", message_id="empty-template")
+    event.Info.Type = "text"
+    event.Message = WhatsAppMessage()
+    event.Message.templateMessage.hydratedFourRowTemplate.templateID = "template-id"
+
+    with caplog.at_level(logging.DEBUG, logger="wtb"):
+        wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
+
+    assert telegram_calls == []
+    assert message_rows(app_database) == []
+    assert "WhatsApp text template diagnostics" in caplog.text
+    assert "without supported content" in caplog.text
 
 
 def test_uses_sender_alternate_when_primary_jid_is_lid(
@@ -85,7 +193,7 @@ def test_uses_sender_alternate_when_primary_jid_is_lid(
     )
 
     with caplog.at_level(logging.DEBUG, logger="wtb"):
-        wtb.on_whatsapp_message(None, event)
+        wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
 
     assert "<b>Sender:</b> 34123456789" in telegram_calls[0][1]["text"]
     assert "sender_alt_available=True" in caplog.text
@@ -101,7 +209,7 @@ def test_falls_back_to_sender_jid_when_pushname_is_empty(
 ) -> None:
     event = whatsapp_event_factory(pushname="", sender_user="34987654321")
 
-    wtb.on_whatsapp_message(None, event)
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
 
     assert "<b>Sender:</b> 34987654321" in telegram_calls[0][1]["text"]
 
@@ -125,9 +233,13 @@ def test_uses_business_name_from_neonize_contact_store_when_pushname_is_missing(
         lookups.append(wtb.whatsapp_format_jid(jid))
         return type("Contact", (), {"BusinessName": "Example Business"})()
 
-    client = type("Client", (), {"contact": type("Store", (), {"get_contact": staticmethod(get_contact)})()})()
+    client = type(
+        "Client",
+        (),
+        {"contact": type("Store", (), {"get_contact": staticmethod(get_contact)})()},
+    )()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert "<b>Sender:</b> Example Business" in telegram_calls[0][1]["text"]
     assert lookups == ["987654321012345@lid"]
@@ -144,11 +256,15 @@ def test_ignored_group_message_logs_group_name_and_sender(
     client = type(
         "Client",
         (),
-        {"get_group_info": lambda _self, _jid: type("Info", (), {"GroupName": "Test group"})()},
+        {
+            "get_group_info": lambda _self, _jid: type(
+                "Info", (), {"GroupName": "Test group"}
+            )()
+        },
     )()
 
     with caplog.at_level(logging.DEBUG, logger="wtb"):
-        wtb.on_whatsapp_message(client, event)
+        wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert "Ignoring WhatsApp group message" in caplog.text
     assert "chat_jid=diagnostic-group-123@g.us" in caplog.text
@@ -172,7 +288,7 @@ def test_ignored_broadcast_message_logs_broadcast_type(
     client = type("Client", (), {"get_group_info": get_group_info})()
 
     with caplog.at_level(logging.DEBUG, logger="wtb"):
-        wtb.on_whatsapp_message(client, event)
+        wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert "Ignoring WhatsApp broadcast message" in caplog.text
     assert "chat_jid=status@broadcast" in caplog.text
@@ -192,7 +308,7 @@ def test_unsupported_whatsapp_content_logs_populated_field_names(
     event.Message.stickerMessage.mimetype = "image/webp"
 
     with caplog.at_level(logging.DEBUG, logger="wtb"):
-        wtb.on_whatsapp_message(None, event)
+        wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
 
     assert "without supported content" in caplog.text
     assert "populated_fields=['stickerMessage']" in caplog.text
@@ -217,7 +333,7 @@ def test_ignores_unsupported_whatsapp_messages(
 ) -> None:
     event = whatsapp_event_factory(**event_options)
 
-    wtb.on_whatsapp_message(None, event)
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
 
     assert telegram_calls == []
     assert message_rows(app_database) == []
@@ -226,7 +342,7 @@ def test_ignores_unsupported_whatsapp_messages(
 def test_message_before_telegram_registration_is_not_persisted(
     app_database: Any, telegram_calls: list[Any], whatsapp_event_factory: Any
 ) -> None:
-    wtb.on_whatsapp_message(None, whatsapp_event_factory())
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, whatsapp_event_factory())
 
     assert telegram_calls == []
     assert message_rows(app_database) == []
@@ -240,8 +356,8 @@ def test_duplicate_whatsapp_message_is_forwarded_once(
 ) -> None:
     event = whatsapp_event_factory(message_id="same-id")
 
-    wtb.on_whatsapp_message(None, event)
-    wtb.on_whatsapp_message(None, event)
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
 
     assert len(telegram_calls) == 1
     assert len(message_rows(app_database)) == 1
@@ -255,7 +371,7 @@ def test_long_message_is_split_within_telegram_limit(
 ) -> None:
     event = whatsapp_event_factory(text="x" * 5000)
 
-    wtb.on_whatsapp_message(None, event)
+    wtb.on_whatsapp_message(_UNUSED_CLIENT, event)
 
     assert len(telegram_calls) == 2
     assert all(len(payload["text"]) <= 4096 for _, payload in telegram_calls)
@@ -276,7 +392,7 @@ def test_forwards_image_as_telegram_photo_with_sender_header(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: image_data})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert len(telegram_operations) == 1
     method, photo = telegram_operations[0]
@@ -299,7 +415,7 @@ def test_forwards_image_caption_in_telegram_photo_caption(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: b"image"})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert len(telegram_operations) == 1
     method, photo = telegram_operations[0]
@@ -320,7 +436,7 @@ def test_forwards_video_as_telegram_video_with_sender_header(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: video_data})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert len(telegram_operations) == 1
     method, video = telegram_operations[0]
@@ -348,7 +464,7 @@ def test_forwards_gif_playback_video_as_telegram_animation(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: video_data})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert len(telegram_operations) == 1
     method, animation = telegram_operations[0]
@@ -376,7 +492,7 @@ def test_forwards_ptt_voice_note_as_telegram_voice(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: voice_data})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert len(telegram_operations) == 1
     method, voice = telegram_operations[0]
@@ -404,7 +520,7 @@ def test_forwards_non_ptt_audio_as_telegram_audio(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: audio_data})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert len(telegram_operations) == 1
     method, audio = telegram_operations[0]
@@ -432,7 +548,7 @@ def test_forwards_pdf_document_with_filename_and_mime_type(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: pdf_data})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert len(telegram_operations) == 1
     method, document = telegram_operations[0]
@@ -460,7 +576,7 @@ def test_long_image_caption_is_sent_as_photo_then_text_chunks(
     )
     client = type("Client", (), {"download_any": lambda _self, _message: b"image"})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert [method for method, _payload in telegram_operations] == [
         "sendPhoto",
@@ -490,7 +606,7 @@ def test_oversized_image_is_replaced_with_text_notice(
     event = whatsapp_event_factory(text="image caption", image_caption="image caption")
     client = type("Client", (), {"download_any": lambda _self, _message: b"image"})()
 
-    wtb.on_whatsapp_message(client, event)
+    wtb.on_whatsapp_message(as_whatsapp_client(client), event)
 
     assert [method for method, _payload in telegram_operations] == ["sendMessage"]
     payload = telegram_operations[0][1]
@@ -498,7 +614,6 @@ def test_oversized_image_is_replaced_with_text_notice(
     assert "image caption" in payload["text"]
     assert "WhatsApp message ID: wa-message-1" in payload["text"]
     assert "Attachment too large to forward" in payload["text"]
-
 
 
 def test_telegram_send_failure_marks_message_failed(
@@ -514,7 +629,7 @@ def test_telegram_send_failure_marks_message_failed(
     monkeypatch.setattr(wtb, "telegram_request", fail_request)
 
     with caplog.at_level(logging.ERROR, logger="wtb"):
-        wtb.on_whatsapp_message(None, whatsapp_event_factory())
+        wtb.on_whatsapp_message(_UNUSED_CLIENT, whatsapp_event_factory())
 
     assert message_rows(app_database)[0]["status"] == "FAILED"
     assert "Failed to process an incoming WhatsApp message" in caplog.text

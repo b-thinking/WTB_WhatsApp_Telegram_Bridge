@@ -1,8 +1,9 @@
 # WhatsApp–Telegram Bridge
 
 WhatsApp-Telegram Bridge connects a WhatsApp account to one registered Telegram
-private chat. It forwards incoming WhatsApp text, images, videos, GIF-style
-animations, voice notes, audio files, and documents to Telegram. Replies in
+private chat. It forwards incoming WhatsApp text, identifiable WhatsApp
+Business template text, images, videos, GIF-style animations, voice notes, audio
+files, and documents to Telegram. Replies in
 Telegram can be sent to the original WhatsApp chat as text, photos, videos, or
 animations. The bridge uses Neonize for WhatsApp and Telegram's Bot API through
 Python's standard-library `urllib`.
@@ -138,13 +139,18 @@ saved in the application database.
 
 Incoming WhatsApp text, images, videos, GIF-style animations, voice notes, audio
 files, and documents are forwarded with sender information and the original
-WhatsApp message ID. Documents retain their filename and MIME type. Long text is
+WhatsApp message ID. For WhatsApp Business templates, recognizable hydrated
+title, body, and footer text (or available text from legacy HSM templates) is
+forwarded as text. Hydrated URL buttons are included as their label and URL in
+the message text; Telegram does not receive them as interactive buttons.
+Documents retain their filename and MIME type. Long text is
 split into Telegram messages; attachment text that exceeds Telegram's caption
-limit follows the attachment in separate messages. Replies in Telegram to forwarded WhatsApp
-messages are supported for text, photos, videos, and animations. Standalone
-Telegram messages are rejected; replies with unsupported types are ignored. The
-bridge ignores messages sent by its own WhatsApp account, messages from groups
-and broadcasts, and unsupported WhatsApp message types.
+limit follows the attachment in separate messages. Replies in Telegram to
+forwarded WhatsApp messages are supported for text, photos, videos, and
+animations. Standalone Telegram messages are rejected; replies with unsupported
+types are ignored. The bridge ignores messages sent by its own WhatsApp
+account, messages from groups and broadcasts, and unsupported WhatsApp message
+types.
 
 ### Persistence and logs
 
@@ -162,10 +168,14 @@ forwarded again. If the process restarts while a message is marked
 are not attempted. Delivery across WhatsApp, Telegram, and SQLite cannot be
 made exactly once.
 
-Logs are written to `stderr`. Application logs do not include bot tokens or
-message contents, but can include message IDs, WhatsApp JIDs (which may contain
-phone numbers), sender names, and group names. Protect logs as potentially
-sensitive data.
+Logs are written to `stderr`. Application logs do not include bot tokens.
+When `LOG_LEVEL=DEBUG`, diagnostics for WhatsApp Business templates include the
+template payload, which can contain message text and button URLs. The values in
+`messageContextInfo` and nested `contextInfo` are omitted; only populated
+`messageContextInfo` field names are logged. Keep DEBUG logs private and redact
+template text and URLs before sharing them. Logs can also include message IDs,
+WhatsApp JIDs (which may contain phone numbers), sender names, and group names.
+Protect logs as potentially sensitive data.
 
 ### Exit codes
 
@@ -187,4 +197,5 @@ python -m pytest tests/unit
 The tests mock WhatsApp and Telegram APIs and do not require live accounts or
 network connections. They cover configuration validation, Telegram registration,
 polling and replies, SQLite recovery and deduplication, and WhatsApp text and
-media forwarding.
+media forwarding. See [the manual integration checklist](tests/MANUAL_INTEGRATION_TEST.md)
+for live-account checks, including WhatsApp Business template messages.

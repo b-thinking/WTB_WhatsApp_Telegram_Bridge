@@ -499,10 +499,7 @@ def telegram_download_file(file_id: str) -> bytes:
     file_path = result.get("file_path")
     if not file_path:
         raise RuntimeError("Telegram getFile response did not include a file path")
-    url = (
-        f"https://api.telegram.org/file/bot{CONFIG['TELEGRAM_BOT_TOKEN']}/"
-        f"{file_path}"
-    )
+    url = f"https://api.telegram.org/file/bot{CONFIG['TELEGRAM_BOT_TOKEN']}/{file_path}"
     try:
         with urlopen(Request(url, method="GET"), timeout=40) as response:
             return response.read()
@@ -719,7 +716,9 @@ def telegram_polling_loop(client: NewClient | None = None) -> None:
         "SELECT value FROM settings WHERE key = 'telegram_update_offset'"
     ).fetchone()
     offset = int(row["value"]) if row else None
-    LOGGER.info(f"Started Telegram polling loop. Message offset: {offset if offset is not None else 'None'}")
+    LOGGER.info(
+        f"Started Telegram polling loop. Message offset: {offset if offset is not None else 'None'}"
+    )
     retry_delay = 1
     while True:
         payload: dict[str, Any] = {"timeout": 30, "allowed_updates": ["message"]}
@@ -755,11 +754,59 @@ def telegram_polling_loop(client: NewClient | None = None) -> None:
 
 
 def whatsapp_message_text(message: Any) -> str:
-    """Extract text from the text-only MVP message types."""
+    """Extract text from supported WhatsApp text message types."""
     text = getattr(message, "conversation", "") or ""
     if not text and getattr(message, "extendedTextMessage", None):
         text = message.extendedTextMessage.text
+    if not text:
+        text = whatsapp_template_message_text(message)
     return text.strip()
+
+
+def whatsapp_template_message_text(message: Any) -> str:
+    """Extract readable text from hydrated and legacy template messages."""
+    template = whatsapp_get_message_field(message, "templateMessage")
+    if template is None:
+        return ""
+
+    for branch_name in ("hydratedFourRowTemplate", "hydratedTemplate"):
+        branch = whatsapp_get_message_field(template, branch_name)
+        if branch is not None:
+            parts = [
+                getattr(branch, field_name, "").strip()
+                for field_name in (
+                    "hydratedTitleText",
+                    "hydratedContentText",
+                    "hydratedFooterText",
+                )
+                if getattr(branch, field_name, "").strip()
+            ]
+            buttons = getattr(branch, "hydratedButtons", ())
+            for button in buttons:
+                url_button = whatsapp_get_message_field(button, "urlButton")
+                if url_button is None:
+                    continue
+                url = getattr(url_button, "URL", "").strip()
+                if not url:
+                    continue
+                label = getattr(url_button, "displayText", "").strip()
+                parts.append(f"{label}: {url}" if label else url)
+            return "\n".join(parts)
+
+    branch = whatsapp_get_message_field(template, "fourRowTemplate")
+    content = whatsapp_get_message_field(branch, "content") if branch else None
+    if content is not None:
+        # Legacy HSM templates may carry their rendered text in fallbackLg,
+        # or only expose the literal parameters used to build that text.
+        rendered = (
+            getattr(content, "fallbackLg", "")
+            or getattr(content, "deterministicLg", "")
+        ).strip()
+        if rendered:
+            return rendered
+        params = [str(value).strip() for value in content.params if str(value).strip()]
+        return "\n".join(params)
+    return ""
 
 
 def whatsapp_get_message_field(message: Any, field_name: str) -> Any | None:
@@ -781,6 +828,40 @@ def whatsapp_present_message_fields(message: Any) -> list[str]:
         return []
     get_fields = cast(Callable[[], Iterable[tuple[Any, Any]]], list_fields)
     return [field.name for field, _value in get_fields()]
+
+
+def whatsapp_template_debug_dump(message: Any) -> tuple[str, list[str]]:
+    """Return template details and context field names for local diagnostics."""
+    template = whatsapp_get_message_field(message, "templateMessage")
+    context = whatsapp_get_message_field(message, "messageContextInfo")
+    if template is None:
+        return "", whatsapp_present_message_fields(context) if context else []
+
+    # Keep useful template text/button/link fields in the opt-in DEBUG dump,
+    # while removing nested context metadata that can contain secrets.
+    safe_template = type(template)()
+    safe_template.CopyFrom(template)
+    for branch_name in (
+        "fourRowTemplate",
+        "hydratedFourRowTemplate",
+        "hydratedTemplate",
+    ):
+        branch = whatsapp_get_message_field(safe_template, branch_name)
+        if branch is not None:
+            for field_name in (
+                "documentMessage",
+                "imageMessage",
+                "videoMessage",
+                "locationMessage",
+            ):
+                media = whatsapp_get_message_field(branch, field_name)
+                if media is not None and media.HasField("contextInfo"):
+                    media.ClearField("contextInfo")
+    if safe_template.HasField("contextInfo"):
+        safe_template.ClearField("contextInfo")
+    return str(safe_template), whatsapp_present_message_fields(
+        context
+    ) if context else []
 
 
 def split_html_text(text: str, max_length: int) -> list[str]:
@@ -900,7 +981,8 @@ def whatsapp_get_group_name(client: NewClient, group_jid: Any) -> str | None:
         WHATSAPP_GROUP_NAME_CACHE[jid] = group_name
     return group_name
 
-#region: Neonize event handlers
+
+# region: Neonize event handlers
 def on_whatsapp_message(client: NewClient, event: MessageEv) -> None:
     """Persist and forward one incoming WhatsApp text or media message."""
     try:
@@ -919,9 +1001,7 @@ def on_whatsapp_message(client: NewClient, event: MessageEv) -> None:
         )
         if is_group or is_broadcast:
             conversation_type = "broadcast" if is_broadcast else "group"
-            group_name = (
-                whatsapp_get_group_name(client, chat_jid) if is_group else None
-            )
+            group_name = whatsapp_get_group_name(client, chat_jid) if is_group else None
             sender_jid = getattr(source, "Sender", None)
             sender_alt_jid = getattr(source, "SenderAlt", None)
             LOGGER.debug(
@@ -948,14 +1028,12 @@ def on_whatsapp_message(client: NewClient, event: MessageEv) -> None:
         image_message = whatsapp_get_message_field(event.Message, "imageMessage")
         video_message = whatsapp_get_message_field(event.Message, "videoMessage")
         audio_message = whatsapp_get_message_field(event.Message, "audioMessage")
-        document_message = whatsapp_get_message_field(
-            event.Message, "documentMessage"
+        document_message = whatsapp_get_message_field(event.Message, "documentMessage")
+        media_message = (
+            image_message or video_message or audio_message or document_message
         )
-        media_message = image_message or video_message or audio_message or document_message
         document_filename = ""
-        telegram_media_sender: Callable[
-            [int, str, bytes, str], dict[str, Any]
-        ] | None
+        telegram_media_sender: Callable[[int, str, bytes, str], dict[str, Any]] | None
         if image_message is not None:
             media_kind = "image"
             telegram_media_sender = telegram_send_photo
@@ -988,6 +1066,18 @@ def on_whatsapp_message(client: NewClient, event: MessageEv) -> None:
             telegram_media_sender = None
             media_size_limit = 0
             default_mime_type = ""
+        if (
+            getattr(event.Info, "Type", "") == "text"
+            and whatsapp_get_message_field(event.Message, "templateMessage") is not None
+        ):
+            template_dump, context_fields = whatsapp_template_debug_dump(event.Message)
+            LOGGER.debug(
+                "WhatsApp text template diagnostics: message_id=%r "
+                "template_message=%s message_context_info_fields=%s",
+                getattr(event.Info, "ID", ""),
+                template_dump,
+                context_fields,
+            )
         text = whatsapp_message_text(event.Message)
         if media_message is not None and not text:
             text = getattr(media_message, "caption", "") or ""
@@ -1116,7 +1206,9 @@ def on_whatsapp_message(client: NewClient, event: MessageEv) -> None:
                 if len(caption) <= TELEGRAM_CAPTION_LIMIT:
                     media_caption = caption
                 else:
-                    max_body_length = TELEGRAM_TEXT_LIMIT - len(header) - len(original_id)
+                    max_body_length = (
+                        TELEGRAM_TEXT_LIMIT - len(header) - len(original_id)
+                    )
                     overflow_chunks = split_html_text(text, max_body_length)
                     media_caption = header.rstrip()
 
@@ -1169,17 +1261,19 @@ def on_whatsapp_message(client: NewClient, event: MessageEv) -> None:
         LOGGER.info("Forwarded WhatsApp message %s", wa_message_id)
     except Exception:
         LOGGER.exception("Failed to process an incoming WhatsApp message")
-        if "wa_message_id" in locals() and "wa_chat_jid" in locals() and DATABASE:
+        local_values = locals()
+        failed_message_id = local_values.get("wa_message_id")
+        failed_chat_jid = local_values.get("wa_chat_jid")
+        if failed_message_id is not None and failed_chat_jid is not None and DATABASE:
             with DATABASE_LOCK, DATABASE:
                 DATABASE.execute(
                     "UPDATE messages SET status = 'FAILED', modified_at = CURRENT_TIMESTAMP "
                     "WHERE wa_chat_jid = ? AND wa_message_id = ?",
-                    (wa_chat_jid, wa_message_id),
+                    (failed_chat_jid, failed_message_id),
                 )
 
 
-
-#endregion: Neonize event handlers
+# endregion: Neonize event handlers
 def main() -> int:
     """Start Telegram polling and the persistent Neonize session."""
     global CONFIG, DATABASE
@@ -1231,8 +1325,12 @@ def main() -> int:
         client = NewClient(str(WHATSAPP_SESSION_PATH))
 
         client.qr(on_whatsapp_qr)  # Set the event handler for QR generation.
-        client.event(PairStatusEv)(on_whatsapp_paired)  # Set the event handler for pairing.
-        client.event(ConnectedEv)(on_whatsapp_connected)  # Set the event handler for connection.
+        client.event(PairStatusEv)(
+            on_whatsapp_paired
+        )  # Set the event handler for pairing.
+        client.event(ConnectedEv)(
+            on_whatsapp_connected
+        )  # Set the event handler for connection.
 
         client.event(MessageEv)(on_whatsapp_message)
 
@@ -1251,15 +1349,20 @@ def main() -> int:
             return 2
 
         # Check if there was a connection error during the WhatsApp client initialization.
+        connection_traceback = None
         try:
-            connection_error, traceback = connection_errors.get_nowait()
+            connection_error, connection_traceback = connection_errors.get_nowait()
         except queue.Empty:
             connection_error = None
 
         if connection_error is not None:
             LOGGER.error(
                 "WhatsApp connection failed",
-                exc_info=(type(connection_error), connection_error, traceback),
+                exc_info=(
+                    type(connection_error),
+                    connection_error,
+                    connection_traceback,
+                ),
             )
             return 3
 

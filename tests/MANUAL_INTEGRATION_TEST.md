@@ -7,9 +7,10 @@ test evidence.
 
 **Current implementation:** Telegram registration, standalone-message
 rejection, and incoming WhatsApp text, image, video, GIF-style animation, voice,
-audio, and document forwarding are available. Telegram replies to forwarded
-WhatsApp messages are supported for text, photos, videos, and animations. Other
-attachment reply types remain pending.
+audio, document, and identifiable WhatsApp Business template text forwarding
+are available. Template button actions are not forwarded yet. Telegram replies
+to forwarded WhatsApp messages are supported for text, photos, videos, and
+animations. Other attachment reply types remain pending.
 
 ## Setup, registration, and persistence
 
@@ -60,6 +61,32 @@ attachment reply types remain pending.
 - [ ] **I-39 — Multiple WhatsApp attachments**: Send a message containing multiple attachments. This remains a pending product decision; record the observed event shape and agree on expected ordering/grouping before marking it passed.
 - [ ] **I-40 — Attachment plus long text**: Send a supported attachment with text exceeding the caption limit. Confirm the attachment arrives first, followed by the full text in Telegram-sized chunks.
 - [ ] **I-41 — WhatsApp reply context**: Reply to a WhatsApp message with text or an attachment. Confirm the Telegram message references the original WhatsApp message where supported.
+
+## WhatsApp Business templates to Telegram
+
+- [ ] **I-65 — Hydrated text-only template**: Send a WhatsApp Business template
+  with a title and body but no media or buttons. Confirm Telegram receives the
+  identifiable title/body text, sender header, and WhatsApp message ID, with no
+  blank or duplicate message.
+- [ ] **I-66 — Template with body and download URL button**: Send a template
+  containing text and a URL button for a downloadable file. Confirm its
+  identifiable text, button label, and URL are forwarded to Telegram. With
+  `LOG_LEVEL=DEBUG`, inspect the `WhatsApp text template diagnostics` entry and
+  confirm the template structure includes the button label and URL. Confirm the
+  URL is present as text and is usable in Telegram; it is not an interactive
+  Telegram button.
+- [ ] **I-67 — Legacy/non-hydrated template text**: If the account can produce
+  one, send a template using the legacy `fourRowTemplate` structure. Confirm
+  Telegram receives rendered `fallbackLg`/`deterministicLg` text, or the
+  available text parameters, and does not receive an empty message.
+- [ ] **I-68 — Template with unidentifiable text**: Send a template whose text
+  fields are absent or unsupported. Confirm no blank Telegram message is sent
+  and the debug diagnostics provide enough structure to identify the populated
+  template fields for a follow-up implementation.
+- [ ] **I-69 — Template diagnostic privacy**: With `LOG_LEVEL=DEBUG`, inspect
+  the diagnostic output. Confirm the template dump omits nested `contextInfo`
+  values and `messageContextInfo` is represented only by populated field names;
+  do not include diagnostic text or URLs in shared test evidence.
 
 ## Telegram replies to WhatsApp
 

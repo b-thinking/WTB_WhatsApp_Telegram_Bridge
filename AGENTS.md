@@ -35,8 +35,18 @@
 - Preserve message deduplication and recovery semantics in the SQLite store;
   delivery across WhatsApp, Telegram, and SQLite is not exactly once.
 - Do not persist message content in the bridge database. Logs should not expose
-  message contents or bot tokens; JIDs, sender names, and group names can also
-  contain sensitive information.
+  message contents or bot tokens during normal operation. The opt-in DEBUG
+  diagnostic for WhatsApp Business `templateMessage` intentionally includes
+  the template payload (which can contain message text and button URLs) to
+  support format investigation. Keep `messageContextInfo` values and nested
+  `contextInfo` values out of logs because they may contain secrets; only log
+  populated field names. Treat DEBUG logs as sensitive and do not share them
+  without redaction. JIDs, sender names, and group names can also contain
+  sensitive information.
+- WhatsApp Business template text may be forwarded when the bridge can identify
+  it in hydrated title/body/footer fields or legacy HSM content. Button actions
+  are not interactive in Telegram; forward recognized hydrated URL buttons as
+  their display label and URL in the message text.
 - Avoid modifying or deleting files in `data/` when working on source code or
   tests. Tests should use temporary paths/databases.
 - Treat publishing and deployment scripts as operational actions: inspect their

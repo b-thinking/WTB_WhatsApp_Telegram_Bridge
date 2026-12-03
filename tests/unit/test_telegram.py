@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Self
+from typing import Any, Self, cast
 from urllib.error import URLError
 
 import pytest
+from neonize.client import NewClient
 from neonize.events import MessageEv
 
 from src import wtb
@@ -27,7 +28,9 @@ class FakeResponse:
         return json.dumps(self.payload).encode("utf-8")
 
 
-def test_telegram_request_posts_json_with_bot_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_telegram_request_posts_json_with_bot_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(wtb, "CONFIG", {"TELEGRAM_BOT_TOKEN": "test-token"})
     captured: dict[str, Any] = {}
 
@@ -52,7 +55,9 @@ def test_telegram_request_hides_token_when_transport_fails(
 ) -> None:
     monkeypatch.setattr(wtb, "CONFIG", {"TELEGRAM_BOT_TOKEN": "secret-token"})
     monkeypatch.setattr(
-        wtb, "urlopen", lambda *_args, **_kwargs: (_ for _ in ()).throw(URLError("offline"))
+        wtb,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(URLError("offline")),
     )
 
     with pytest.raises(RuntimeError, match="Telegram API request failed") as error:
@@ -62,7 +67,9 @@ def test_telegram_request_hides_token_when_transport_fails(
     assert "offline" in str(error.value)
 
 
-def test_telegram_request_raises_api_description(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_telegram_request_raises_api_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(wtb, "CONFIG", {"TELEGRAM_BOT_TOKEN": "test-token"})
     monkeypatch.setattr(
         wtb,
@@ -131,7 +138,9 @@ def test_database_migration_removes_persisted_whatsapp_content(
 
     database = wtb.database_initialize()
     try:
-        columns = {row["name"] for row in database.execute("PRAGMA table_info(messages)")}
+        columns = {
+            row["name"] for row in database.execute("PRAGMA table_info(messages)")
+        }
         row = database.execute(
             "SELECT wa_message_id, wa_chat_jid FROM messages"
         ).fetchone()
@@ -160,7 +169,9 @@ def test_telegram_send_photo_uploads_multipart_image(
     monkeypatch.setattr(wtb, "urlopen", fake_urlopen)
     image_data = b"\x00\x01fake-image-data"
 
-    result = wtb.telegram_send_photo(123, "<b>Sender:</b> Alice", image_data, "image/jpeg")
+    result = wtb.telegram_send_photo(
+        123, "<b>Sender:</b> Alice", image_data, "image/jpeg"
+    )
 
     assert result["result"]["message_id"] == 12
     assert captured["url"].endswith("/bottest-token/sendPhoto")
@@ -445,7 +456,7 @@ def test_reply_to_forwarded_whatsapp_text_quotes_original_message(
 
     whatsapp_client = FakeWhatsAppClient()
     event = _make_quote_event()
-    wtb.on_whatsapp_message(None, event)
+    wtb.on_whatsapp_message(cast(NewClient, None), event)
     forwarded_id = app_database.execute(
         "SELECT telegram_message_id FROM messages WHERE wa_message_id = ?",
         ("wa-original",),
@@ -465,7 +476,7 @@ def test_reply_to_forwarded_whatsapp_text_quotes_original_message(
                     "text": "Reply to forwarded WhatsApp message",
                 }
             },
-            whatsapp_client,
+            cast(NewClient, whatsapp_client),
         )
 
     assert telegram_calls == []
@@ -473,16 +484,25 @@ def test_reply_to_forwarded_whatsapp_text_quotes_original_message(
     assert sent[0][1]["quoted"].Info.ID == "wa-original"
     assert sent[0][1]["quoted"].Message.conversation == ""
     assert "message_fields=['conversation']" in caplog.text
-    assert "recipient_jid_fields=['User', 'RawAgent', 'Device', 'Integrator', 'Server']" in caplog.text
+    assert (
+        "recipient_jid_fields=['User', 'RawAgent', 'Device', 'Integrator', 'Server']"
+        in caplog.text
+    )
     assert "Original WhatsApp text" not in caplog.text
     assert sent[0][1]["to"].User == "34111111111"
     assert "Forwarded Telegram text reply 304" in caplog.text
-    assert app_database.execute(
-        "SELECT COUNT(*) AS count FROM telegram_rejected_messages"
-    ).fetchone()["count"] == 0
-    assert app_database.execute(
-        "SELECT status FROM telegram_replies WHERE telegram_message_id = 304"
-    ).fetchone()["status"] == "SENT"
+    assert (
+        app_database.execute(
+            "SELECT COUNT(*) AS count FROM telegram_rejected_messages"
+        ).fetchone()["count"]
+        == 0
+    )
+    assert (
+        app_database.execute(
+            "SELECT status FROM telegram_replies WHERE telegram_message_id = 304"
+        ).fetchone()["status"]
+        == "SENT"
+    )
     columns = {
         row["name"] for row in app_database.execute("PRAGMA table_info(messages)")
     }
@@ -504,7 +524,7 @@ def test_reply_to_forwarded_whatsapp_text_quotes_original_message(
                 "text": "Reply to forwarded WhatsApp message",
             }
         },
-        whatsapp_client,
+        cast(NewClient, whatsapp_client),
     )
     assert len(sent) == 1
 
@@ -587,11 +607,13 @@ def test_reply_media_is_sent_with_quote_and_largest_photo(
         }
     )
 
-    wtb.telegram_process_update({"message": item}, whatsapp_client)
+    wtb.telegram_process_update({"message": item}, cast(NewClient, whatsapp_client))
 
     assert telegram_calls == []
     assert len(sent) == 1
-    assert downloaded_file_ids == ["large" if media_key == "photo" else f"{media_key}-file"]
+    assert downloaded_file_ids == [
+        "large" if media_key == "photo" else f"{media_key}-file"
+    ]
     name, args, kwargs = sent[0]
     assert name == method_name
     assert args[0].User == "34111111111"
@@ -601,10 +623,15 @@ def test_reply_media_is_sent_with_quote_and_largest_photo(
     assert kwargs["quoted"].Message.conversation == ""
     assert kwargs["quoted"].Info.MessageSource.Chat.SerializeToString()
     assert kwargs["quoted"].Info.MessageSource.Sender.SerializeToString()
-    assert {key: value for key, value in kwargs.items() if key != "quoted"} == expected_kwargs
-    assert app_database.execute(
-        "SELECT status FROM telegram_replies WHERE telegram_message_id = 305"
-    ).fetchone()["status"] == "SENT"
+    assert {
+        key: value for key, value in kwargs.items() if key != "quoted"
+    } == expected_kwargs
+    assert (
+        app_database.execute(
+            "SELECT status FROM telegram_replies WHERE telegram_message_id = 305"
+        ).fetchone()["status"]
+        == "SENT"
+    )
 
 
 def test_standalone_message_replay_is_deduplicated_after_database_reopen(
